@@ -1,0 +1,210 @@
+
+
+
+# Project D — Real-time Ride-sharing Simulator (Capstone / Advanced)
+
+Functional Purpose
+
+A simplified backend of a ride-hailing platform.
+The system allows:
+
+Drivers to update their live location.
+
+Riders to request rides by specifying pickup and destination.
+
+Matching the rider with the nearest available driver.
+
+Tracking trip status: requested → accepted → ongoing → completed.
+
+Handling cancellations and fare calculation.
+
+Real-world analogy
+
+A smaller-scale simulation of services like Uber, Ola, Lyft.
+
+## Goal
+
+Create a system that simulates a ride-sharing core: real-time driver location updates, matching riders to nearby drivers with concurrency-safe algorithms, trip lifecycle management, transactional guarantees for booking and cancellation, and geospatial queries.
+
+## Tech stack
+
+Spring Boot, Postgres + PostGIS or H3/GeoHash-based indexing, Redis for ephemeral driver state, WebSocket for live updates, Kafka for events, Docker Compose and optionally Kubernetes for local multi-service simulation.
+
+
+1. Business Rules
+
+A driver must be available and active to receive ride requests.
+
+A rider must provide a valid pickup and destination location.
+
+The system must always assign the nearest suitable driver.
+
+If multiple riders request simultaneously, only one gets a specific driver.
+
+Drivers periodically send their location (heartbeat).
+
+Trips follow defined stages: REQUESTED → ACCEPTED → STARTED → COMPLETED.
+
+Cancellations follow rules (driver cancel, rider cancel, penalties).
+
+2. Core User Roles & Interactions
+Role: Rider
+
+Requests a trip
+
+Receives driver assignment
+
+Tracks driver location
+
+Starts and ends ride
+
+Role: Driver
+
+Updates current location continuously
+
+Accepts or rejects ride requests
+
+Completes trips
+
+Role: System
+
+Matches riders and drivers
+
+Calculates fare
+
+Handles cancellations
+
+Monitors driver availability
+
+Interaction flow
+
+Rider sends ride request
+
+System finds nearest driver
+
+Driver is assigned and notified
+
+Trip starts and progresses
+
+Trip ends → fare calculated
+
+3. Real-world architecture fit
+
+This service mimics the Dispatch System of ride-hailing apps:
+
+Real-time location ingestion service
+
+Matching service (assigns drivers to riders)
+
+Trip management service
+
+Payment service
+
+Notification system
+
+Mapping/location services
+
+It simulates how large-scale systems handle geospatial data, high concurrency, and real-time communication.
+
+
+## Domain model (core entities)
+
+* **Driver**: `id, name, currentLocation (lat, lon), status (AVAILABLE/ON_TRIP), vehicle`
+* **Rider**: `id, name, paymentMethod`
+* **Trip**: `id, riderId, driverId, status(Enum), origin, destination, fare, startedAt, endedAt`
+* **DriverHeartbeat**: ephemeral updates stored in Redis: `driverId -> {lat, lon, timestamp}`
+
+## Example endpoints & realtime channels
+
+* `POST /api/trips/request` — rider requests a trip (origin, destination)
+* `GET /api/drivers/nearby?lat=&lon=&radius=` — search nearby available drivers
+* WebSocket `/ws/driver/updates` — drivers send location updates
+* WebSocket `/ws/rider/{id}` — rider receives driver updates
+
+## Implementation phases & milestones
+
+### Phase 1 — Domain & geospatial queries (1.5 weeks)
+
+* Implement DB with PostGIS or simulate with Haversine formula and indexed columns.
+* Implement `GET /drivers/nearby` using `ST_DWithin` or bounding-box + Haversine.
+  **Deliverable:** Nearby-driver query working with test data.
+
+### Phase 2 — Real-time updates (1 week)
+
+* Implement WebSocket endpoints for driver location updates and rider notifications.
+* Persist driver heartbeat to Redis for low-latency access.
+  **Deliverable:** Real-time location updates in system.
+
+### Phase 3 — Matching algorithm & concurrency control (2 weeks)
+
+* Implement a matching service:
+
+  * Candidate selection (nearest drivers), scoring by ETA, driver rating, pricing.
+  * Concurrency-safe assignment using distributed locks (Redis `SETNX`) or DB pessimistic locks.
+* Implement booking transaction: reserve driver and create trip record atomically.
+  **Deliverable:** Reliable driver assignment under concurrent requests.
+
+### Phase 4 — Trip lifecycle, cancellation, compensation (1 week)
+
+* Handle trip start/end semantics and fare calculation. Implement cancellation policies and compensating actions (payments, driver payouts).
+* Ensure transactional consistency and idempotency for status transition endpoints.
+  **Deliverable:** End-to-end trip lifecycle.
+
+### Phase 5 — Scaling & simulation (1.5 weeks)
+
+* Add simulated driver and rider load generators to test scalability.
+* Monitor latency, error rates, and resource usage.
+  **Deliverable:** Load test results, performance tuning recommendations.
+
+## Concurrency & correctness issues to practice
+
+* **Double assignment**: two riders try to assign same driver; resolve via distributed locks or DB transactional assignment with `status` check and `UPDATE ... WHERE status = 'AVAILABLE'`.
+* **Heartbeats & stale drivers**: expire drivers who haven’t sent heartbeat within threshold; handle race where driver is assigned but then goes offline.
+* **Idempotency**: Trip creation/updates must be idempotent for retries: use idempotency keys for clients.
+
+## Testing strategy
+
+* Integration tests for matching under concurrent load.
+* Simulation harness to spawn many drivers and riders; verify matching correctness and system stability.
+* Unit tests for scoring functions and fare computation.
+
+---
+
+# Cross-project engineering practices and delivery checkpoints
+
+## CI / CD & infra
+
+* Keep a CI pipeline (GitHub Actions) that builds, runs unit tests, and optionally runs basic integration tests.
+* Create Dockerfile and Docker Compose for local multi-service stacks (Postgres, Redis, Kafka).
+* Use Testcontainers for deterministic integration tests in CI.
+
+## Observability
+
+* Add structured logs (json), correlation IDs (incoming request header fallback), and log key events (order placed, stock decremented, post created).
+* Expose metrics via Micrometer and collect with Prometheus + Grafana; add simple dashboards per project.
+
+## Security & compliance
+
+* Use secure password hashing (BCrypt) and secure JWT handling (refresh tokens, expiry).
+* Validate and sanitize inputs; rate-limit sensitive endpoints; never log secrets.
+
+## Recommended deliverables (per project)
+
+* Source repository with branches per feature.
+* README with setup and run instructions (local and prod profiles).
+* Postman collection or OpenAPI spec.
+* Test suite with instructions to run.
+* Docker Compose file for local stack.
+* Short design doc (1–2 pages) listing architecture choices and tradeoffs.
+
+---
+
+# Suggested schedule (4–12 weeks total depending on depth)
+
+* Project A: 1–2 weeks (foundation)
+* Project B: 2–4 weeks (intermediate concurrency & transactions)
+* Project C: 3–6 weeks (advanced async and real-time)
+* Project D: 3–6 weeks (capstone: geospatial and heavy concurrency)
+
+Adjust depending on how much time you can commit per week. You can combine features across projects or pick parts selectively (e.g., implement messaging in Project B and caching in Project C).
+

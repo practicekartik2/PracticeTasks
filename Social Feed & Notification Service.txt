@@ -1,0 +1,170 @@
+# Project C — Social Feed & Notification Microservice (Advanced)
+
+Functional Purpose:
+
+A service that powers a social media-style feed and real-time notifications.
+The system allows users to:
+
+Create posts and interact with posts (likes, comments).
+
+Follow or unfollow other users.
+
+View a personalized feed showing posts from followed users.
+
+Receive notifications in real time when someone likes or comments on their post.
+
+Search for posts by text or keywords.
+
+Real-world analogy
+
+The feed & notification engine behind apps like Instagram, Twitter, LinkedIn, etc.
+
+## Goal
+
+Build a high-concurrency feed and notifications system that explores event-driven architecture, caching, real-time delivery, search, and scaling trade-offs (push vs pull feed).
+
+## Tech stack
+
+Spring Boot, Spring Data JPA, Postgres, Redis (cache), Kafka (event bus), WebSocket (Spring WebSocket + STOMP), Elasticsearch or Postgres full-text search, Micrometer, Prometheus/Grafana, Jaeger/OpenTelemetry for tracing.
+
+
+1. Business Rules
+
+Users can publish posts visible to their followers.
+
+Users can follow/unfollow others.
+
+The feed must show the most recent posts from followed users.
+
+When someone likes/comments on a post, the owner receives a notification.
+
+Notifications must be delivered in near real time.
+
+Posts must remain visible based on privacy settings.
+
+High-volume users should not overload the system (rate limiting).
+
+2. Core User Roles & Interactions
+Role: User
+
+Creates posts
+
+Likes or comments on others' posts
+
+Follows/unfollows other users
+
+Views personal feed
+
+Receives notifications
+
+Role: System (internal event processors)
+
+Consumes events like “POST_CREATED”, “LIKE_CREATED”
+
+Builds and updates the feed
+
+Sends notifications
+
+Interaction flow
+
+User A posts something
+
+Followers of User A receive it in their feed
+
+If User B likes the post
+
+User A receives a notification in real time
+
+3. Real-world architecture fit
+
+This service functions as:
+
+A high-performance microservice dedicated to:
+
+Feed generation
+
+Real-time updates
+
+Notification delivery
+
+It integrates with:
+
+User Service (profile & relationships)
+
+Post Service (stores post content)
+
+Event Streaming Platform (Kafka/RabbitMQ)
+
+WebSocket Gateway (for live notifications)
+
+Search Service (for searching posts)
+
+This architecture mirrors how large social apps build scalable feed systems.
+
+
+## Domain model (core entities)
+
+* **User**: `id, username, profile`
+* **Post**: `id, authorId, content, createdAt, visibility`
+* **Follow**: `followerId, followeeId, createdAt`
+* **Like**: `id, userId, postId`
+* **Comment**: `id, postId, userId, text, createdAt`
+* **Notification**: `id, userId, type, payload, status, createdAt`
+
+## Example endpoints
+
+* `POST /api/posts` — create post
+* `GET /api/feed` — fetch feed (pagination, filters)
+* `POST /api/posts/{id}/like` — like post
+* WebSocket endpoint: `/ws/notifications` — push notifications to connected clients
+* `GET /api/search?q=...` — search posts
+
+## Implementation phases & milestones
+
+### Phase 1 — Core REST + follow model (1.5 weeks)
+
+* Implement CRUD for posts and comments.
+* Implement follow/unfollow logic and store relationships.
+* Implement simple pull-feed endpoint: query posts by followees ordered by createdAt.
+  **Deliverable:** Working pull-based feed and basic social graph.
+
+### Phase 2 — Caching & feed optimization (1.5 weeks)
+
+* Add Redis for caching user feed pages for hot users.
+* Implement cache invalidation strategies when a followed user posts.
+  **Deliverable:** Caching layer to reduce DB load.
+
+### Phase 3 — Event system & fanout (2 weeks)
+
+* Produce `PostCreatedEvent` to Kafka when a new post is created.
+* Implement background consumers to fanout: two strategies
+
+  * **Fanout-push**: persist feeds per follower into Redis or DB for fast reads.
+  * **Fanout-pull**: keep event stream and compute at read time.
+* Implement notification creation and persist notifications.
+  **Deliverable:** Event-driven pipeline that fans out posts / notifications.
+
+### Phase 4 — Real-time notifications (1 week)
+
+* Implement WebSocket/STOMP to push notifications to connected clients.
+* Use Kafka consumer to push notifications into a WebSocket broker/service.
+  **Deliverable:** Real-time notification delivery.
+
+### Phase 5 — Search, rate limiting, observability (2 weeks)
+
+* Integrate full-text search (ES or Postgres tsvector) for searching posts.
+* Add rate limiting with token buckets (Redis) per user for write-heavy endpoints.
+* Add metrics and distributed traces; configure dashboards.
+  **Deliverable:** Searchable feed, throttling, and monitoring dashboards.
+
+## Advanced design considerations
+
+* **Push vs Pull feed tradeoff**: Implement both in simplified forms and measure complexity/performance. Use push for users with few followers; use pull for celebrity accounts with millions of followers.
+* **Event ordering & idempotency**: Design consumers to be idempotent; use event IDs to deduplicate.
+* **Storage & eviction**: For fanout-push, design retention windows and eviction policies in Redis to bound memory.
+
+## Testing strategy
+
+* Unit tests for event producers/consumers with embedded Kafka (Testcontainers).
+* Integration tests for WebSocket flows.
+* Performance tests simulating lots of followers and posts; observe latency and resource consumption.

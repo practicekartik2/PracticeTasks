@@ -1,0 +1,154 @@
+# Project A — Task Manager API (Basic → beginner-friendly)
+
+Functional Purpose :
+
+A simple productivity application that allows users to manage their projects and tasks.
+The system lets users:
+
+Create and manage multiple projects.
+
+Add tasks, set priorities, assign them to users, and track their status.
+
+Update progress (e.g., move tasks from TODO → IN_PROGRESS → DONE).
+
+Filter, sort, and search tasks to stay organized.
+
+Control access (regular users vs. admin).
+
+Real-world analogy
+
+Like a basic version of Trello, Asana, or Jira, but purely API-driven.
+
+## Goal
+
+Build a production-quality REST API for projects and tasks that demonstrates clean domain modeling, DTO usage, validation
+ global error handling, role-based security, and good test coverage.
+
+## Tech stack
+
+Java 17+, Spring Boot 3.x, Spring Web, Spring Data JPA, H2 (dev) / Postgres (prod), Spring Validation, Spring Security (JWT or Basic for starters), Lombok (optional), MapStruct (optional), Flyway, Swagger (springdoc-openapi), JUnit 5 + Mockito.
+
+1. Business Rules
+
+A user can create one or more projects.
+
+A project contains multiple tasks.
+
+Each task must have a status (e.g., TODO, IN_PROGRESS, DONE).
+
+They must have a priority (e.g., LOW, MEDIUM, HIGH).
+
+Tasks may be assigned only to a valid user.
+
+Users can only edit/delete projects and tasks they own or have permission for.
+
+Admins may manage all projects and tasks.
+
+Invalid data (incorrect status, missing fields) is rejected.
+
+2. Core User Roles & Interactions
+Role: User
+
+Creates projects
+
+Adds tasks to a project
+
+Updates status and priority
+
+Views their own projects and tasks
+
+Role: Admin
+
+Can view, edit, or delete any project/task
+
+Manages user accounts
+
+User interactions (flow)
+
+User logs in
+
+Creates a project
+
+Adds tasks
+
+Updates task progress
+
+Searches/filters tasks
+
+3. Real-world architecture fit
+
+This project represents:
+
+A REST microservice in a task management platform
+
+It would integrate with:
+
+Authentication service
+
+Notification service (optional)
+
+Frontend clients (web/mobile apps)
+
+In large companies, it would be one of many microservices supporting project management features.
+
+## Domain model (core entities)
+
+* **User**: `id, username, email, hashedPassword, roles`
+* **Project**: `id, name, description, owner(User), createdAt, updatedAt`
+* **Task**: `id, title, description, status(Enum: TODO/IN_PROGRESS/DONE), priority(Enum), assignee(User), dueDate, project, createdAt, updatedAt`
+* **AuditLog** (optional): `id, entityType, entityId, action, performedBy, timestamp`
+
+## Example endpoints
+
+* `POST /api/auth/login` — obtain token (if JWT)
+* `POST /api/projects` — create project
+* `GET /api/projects/{id}` — fetch project with tasks
+* `POST /api/projects/{projectId}/tasks` — create task
+* `GET /api/tasks` — list tasks with filters (`status`, `assignee`, `priority`, `dueBefore`), sorting and pagination
+* `PUT /api/tasks/{id}` — update task
+* `DELETE /api/tasks/{id}` — delete task
+
+## Implementation phases & milestones
+
+### Phase 1 — Scaffolding & basic CRUD (1 week)
+
+* Initialize project with Spring Initializr.
+* Add dependencies and build configuration.
+* Create entities, DTOs and repositories.
+* Implement mapping (manual or MapStruct).
+* Implement controllers for Projects and Tasks (basic CRUD).
+  **Deliverable:** Working REST API with H2 and basic CRUD endpoints.
+
+### Phase 2 — Validation, global error handling, and DTOs (1 week)
+
+* Add `@Valid` on request DTOs; create custom validators if needed.
+* Implement `@ControllerAdvice` global exception handler returning uniform error schema.
+* Add domain/business exceptions (e.g., `ResourceNotFoundException`, `InvalidStateException`).
+  **Deliverable:** API returns consistent error responses and validates inputs.
+
+### Phase 3 — Security & roles (1 week)
+
+* Add Spring Security with in-memory users or JWT-based auth.
+* Implement role checks: `ROLE_USER`, `ROLE_ADMIN`. Secure endpoints with `@PreAuthorize`.
+  **Deliverable:** Secure endpoints and login flow.
+
+### Phase 4 — Pagination, filtering, documentation (1 week)
+
+* Implement paginated endpoints using `Pageable`.
+* Add query filters (specifications or QueryDSL optional).
+* Add OpenAPI docs (springdoc) and basic API README.
+  **Deliverable:** Documented API with pageable list endpoints.
+
+### Phase 5 — Testing & polish (1 week)
+
+* Unit tests for services (Mockito).
+* Integration tests for controllers with `@SpringBootTest` and `TestRestTemplate` or `MockMvc`.
+* Dockerfile and Postgres profile.
+  **Deliverable:** Test suite, Dockerfile, basic CI pipeline YAML (optional).
+
+## Key learning opportunities
+
+* DTO design & mapping, validation patterns.
+* Global exception handling and consistent API error schema.
+* Basics of Spring Security and role-based authorization.
+* JPA basics and preventing lazy-loading pitfalls (use DTO projections or fetch joins).

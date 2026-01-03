@@ -1,0 +1,463 @@
+# Intermediate Banking Application — Full Specification and Development Plan
+
+Below is a comprehensive plan for an **intermediate-level banking application** suitable as a project to strengthen Java + Spring Boot skills. It covers:
+
+* Goal and functional purpose
+* Business rules
+* Core user roles and interactions (user journeys)
+* How the project fits into a real-world architecture
+* Data model sketch and key endpoints
+* Concurrency & transaction scenarios to practice
+* Non-functional requirements (security, observability, reliability, performance)
+* Detailed development phases, milestones, and deliverables (sprint-style)
+* Testing strategy and recommended tools
+
+This project is intentionally scoped so you can implement realistic banking behaviors (accounts, transfers, deposits, withdrawals, statements, reconciliation) without needing production-grade banking integrations.
+
+---
+
+# 1. Project Goal & Functional Purpose
+
+**Goal:** Build a secure, transactional banking backend that supports account management, deposits, withdrawals, internal transfers, scheduled payments, and account statements — with correct concurrency and transactional guarantees. The system should demonstrate safe handling of money, idempotency, auditability, and role-based access, and teach how to implement domain logic with strong consistency where required.
+
+**Functional Purpose:**
+Provide APIs for customers and bank staff to:
+
+* Create and manage bank accounts (savings/checking).
+* Perform deposits and withdrawals.
+* Perform internal transfers between accounts (same bank).
+* Schedule recurring transfers (standing instructions).
+* View transaction history and generate account statements.
+* Reconcile balances and detect/flag inconsistent transactions.
+* Administer accounts and perform manual reversals or adjustments.
+
+---
+
+# 2. Business Rules
+
+These rules govern allowed operations and system invariants.
+
+## Account & Money rules
+
+* All money amounts use a fixed-point representation (e.g., minor units / cents) and a currency code. No floating-point arithmetic.
+* Accounts have types: SAVINGS, CHECKING. Some actions (e.g., overdraft) depend on type and permissions.
+* Each account has a balance that must equal the sum of applied transactions; no direct balance mutation outside transactional flows.
+* Balance cannot become negative unless an account has an explicit overdraft facility enabled and within limit.
+* Every monetary operation generates a **transaction record** (unique id, amount, currency, type, timestamp, status).
+* Transaction statuses: PENDING → SETTLED → FAILED → REVERSED.
+
+## Transfer rules
+
+* Transfers must be atomic: debit one account and credit the other within a single transactional boundary (or via a sagas/compensation pattern if multi-service).
+* Idempotency: repeated request with same idempotency key must not create duplicate transfers.
+* Transfers must validate sufficient funds (unless overdraft allowed) before committing debit.
+* Scheduled transfers must be enqueued and executed at scheduled times; execution preserves same rules as ad-hoc transfers.
+
+## Deposit/Withdrawal rules
+
+* Deposits increase balance; withdrawals decrease balance subject to funds availability.
+* Withdrawals may be synchronous (API call) and must check daily/transaction limits.
+* Cash-related transactions (manual adjustments/branch deposits) require an audit record and staff role.
+
+## Reversals & disputes
+
+* Reversal of a settled transaction creates compensating transactions and logs the reason; reversal must not violate business invariants (e.g., cannot reverse if funds are not available to reverse without special admin override).
+* Disputes place a hold on the amount and flag accounts for review.
+
+## Auditing & compliance
+
+* All financial operations must be auditable: record who performed the action, on which resource, timestamps, and correlation IDs.
+* Sensitive operations (adjustments, reversals) require elevated permissions and multi-step confirmation (e.g., two-step approval by two different staff members) — optional for intermediate scope but recommended to model.
+* Retain transaction history and immutable audit logs for compliance.
+
+---
+
+# 3. Core User Roles & Interactions
+
+## Roles
+
+1. **Customer** (Account Holder)
+2. **Bank Teller / Branch Staff**
+3. **Bank Admin / Ops**
+4. **System Scheduler / Batch Worker** (background service user)
+5. **Auditor / Read-Only Analyst**
+
+## Role capabilities (high level)
+
+* **Customer**
+
+  * Create and view own accounts.
+  * Initiate deposits (if allowed via API), withdrawals, and transfers.
+  * Schedule recurring transfers.
+  * View transaction history and download statements.
+* **Bank Teller**
+
+  * Create accounts for customers, perform cash deposits/withdrawals, submit manual adjustments.
+  * Initiate reversals (subject to rules).
+* **Bank Admin / Ops**
+
+  * Approve special adjustments or high-value reversals.
+  * Manage system parameters (limits, fees).
+  * Run reconciliation and reports.
+* **System Scheduler**
+
+  * Execute scheduled transfers, interest accrual, fee application, and nightly batch tasks.
+* **Auditor**
+
+  * Read-only access to transaction ledgers and audit logs.
+
+## Typical interactions (flows)
+
+* **Open account:** Customer submits application → Teller or automated KYC (out of scope) creates account → Account available.
+* **Ad-hoc transfer:** Customer sends transfer request with idempotency key → System validates funds & limits → Atomic debit and credit performed → Notification/receipt returned.
+* **Scheduled transfer execution:** Scheduler picks scheduled job at time T → locks accounts → executes transfer using same atomic flow → marks job as executed.
+* **Dispute and reversal:** Customer raises dispute → Transaction flagged and put on hold → Admin reviews → if approved, reversal created; corresponding accounting entries generated.
+
+---
+
+# 4. How This Project Fits into Real-World Architecture
+
+This application represents one or more core banking microservices — broadly the **Accounts & Ledger Service** and **Payments Engine**. In a real bank, it would be part of a larger ecosystem:
+
+* **Front-end clients:** Mobile/online banking apps consume the API.
+* **Auth/Identity service:** Centralized authentication (OAuth2 / OpenID Connect) issues tokens; RBAC enforced via roles/claims.
+* **KYC/Customer Service:** External service for onboarding and identity verification.
+* **Payment Switch / Clearing network:** For interbank transfers (outside this scope); would interface with ACH/RTGS.
+* **Core Ledger / General Ledger:** For posting aggregated accounting entries (double-entry accounting) to finance systems.
+* **Notification service:** For SMS, email, push notifications about transactions.
+* **Scheduler/Batch system:** Cron-like worker for scheduled tasks, interest calculations.
+* **Audit & Reporting:** Immutable event store / audit log exported to analytics and compliance tools.
+* **Monitoring & Ops:** Observability stack (logs, metrics, tracing) and alerting.
+
+Integration points and responsibilities:
+
+* This project provides authoritative account balances and transaction records for internal banking operations; it must expose idempotent APIs and consume/publish events for downstream systems (notifications, clearing, GL posting).
+* For external transfers, the system would publish transfer events to a payments queue and wait for clearing results before settling.
+
+---
+
+# 5. Data Model Sketch (core entities)
+
+Entities are sketch-level; normalize further in implementation.
+
+* **Account**
+
+  * `account_id` (UUID)
+  * `customer_id` (UUID)
+  * `account_type` (SAVINGS/CHECKING)
+  * `currency` (ISO code)
+  * `available_balance` (long, minor units)
+  * `ledger_balance` (long)
+  * `overdraft_limit` (long, optional)
+  * `status` (ACTIVE/LOCKED/CLOSED)
+  * `created_at`, `updated_at`
+  * `version` (for optimistic locking)
+
+* **Transaction**
+
+  * `transaction_id` (UUID)
+  * `account_id` (UUID) — primary affected account
+  * `counterparty_account_id` (nullable)
+  * `amount` (long, minor units — positive for credit, negative for debit)
+  * `currency`
+  * `type` (DEPOSIT/WITHDRAWAL/TRANSFER/FEE/REVERSAL)
+  * `status` (PENDING/SETTLED/FAILED/REVERSED)
+  * `idempotency_key` (nullable)
+  * `metadata` (JSON: reason, external_ref, etc.)
+  * `created_by` (user id/system)
+  * `created_at`, `settled_at`
+
+* **Transfer**
+
+  * `transfer_id` (UUID)
+  * `from_account_id`, `to_account_id`
+  * `amount`, `currency`
+  * `status` (PENDING/COMPLETED/FAILED)
+  * `scheduled_at` (nullable)
+  * `idempotency_key`
+  * `created_at`, `executed_at`
+
+* **ScheduledJob**
+
+  * `job_id`, `owner_id`, `job_type`, `cron_expression` or `next_run_at`, `payload`, `status`
+
+* **AuditLog**
+
+  * `audit_id`, `entity_type`, `entity_id`, `action`, `performed_by`, `payload`, `timestamp`
+
+---
+
+# 6. Key Endpoints (example API surface)
+
+### Authentication & user
+
+* `POST /api/auth/login` — obtain token (delegated to Identity service)
+* `GET /api/customers/{id}` — get customer profile (secured)
+
+### Accounts
+
+* `POST /api/accounts` — create account (teller or self-onboarding)
+* `GET /api/accounts/{accountId}` — get account details & balances
+* `GET /api/accounts/{accountId}/transactions` — paginated transaction history
+* `GET /api/accounts/{accountId}/statement?from=&to=` — generate statement (PDF/CSV optional)
+
+### Transactions & Transfers
+
+* `POST /api/accounts/{accountId}/deposit` — deposit (amount, idempotencyKey)
+* `POST /api/accounts/{accountId}/withdraw` — withdraw (amount, idempotencyKey)
+* `POST /api/transfers` — internal transfer (fromAccount, toAccount, amount, idempotencyKey, scheduledAt optional)
+* `POST /api/transfers/{id}/cancel` — cancel scheduled transfer
+* `POST /api/transactions/{transactionId}/reverse` — request reversal (admin)
+
+### Admin / Reconciliation
+
+* `POST /api/accounts/{accountId}/adjust` — manual adjustment (teller/admin)
+* `POST /api/reconciliation/run` — trigger reconciliation report
+
+### Scheduler hooks / internal
+
+* `POST /internal/jobs/execute` — invoked by scheduler to execute scheduled jobs (protect endpoint)
+
+---
+
+# 7. Concurrency & Transaction Scenarios (what to practice)
+
+## Atomic internal transfer
+
+* Debit from `A`, credit to `B` in a single transaction. Use database transaction boundaries with pessimistic or optimistic locking on involved accounts.
+* Pattern: select and lock accounts in deterministic order (e.g., by account_id) to avoid deadlocks.
+
+## Idempotency under retries
+
+* Client sends transfer with idempotency key; if client retries due to network, system must detect and return original result rather than create duplicate transactions.
+
+## Concurrent withdrawals / race conditions
+
+* Simulate N concurrent withdrawal requests on the same account to ensure balance never goes below allowed limit.
+* Use `@Transactional` with `SELECT ... FOR UPDATE` (pessimistic lock) or optimistic locking (`@Version`) with retries.
+
+## Scheduled job concurrency
+
+* Scheduler must ensure scheduled transfer executes only once (use job locking with DB row or distributed lock in Redis).
+
+## Reconciliation & eventual consistency
+
+* If ledger_balance and available_balance diverge, reconciliation job should detect and produce corrective actions or alerts.
+
+---
+
+# 8. Non-Functional Requirements
+
+## Security
+
+* Strong authentication delegated to Identity provider (OAuth2/JWT).
+* Role-based authorization with least privilege.
+* All sensitive data encrypted at rest where needed and in transit (TLS).
+* Sensitive logs redaction (never log PANs, CVVs, or secrets).
+* Idempotency keys, request signing for high-value operations (optional).
+
+## Consistency & Durability
+
+* Strong consistency for account balances within the service (use ACID transactions).
+* Durable transaction records persisted immediately.
+
+## Performance & Scalability
+
+* Capable of handling moderate concurrency (hundreds of TPS) typical for intermediate project.
+* Horizontal scaling: stateless app nodes; DB scaling considered later (read replicas, sharding not required at intermediate level).
+
+## Observability
+
+* Structured logs (correlation IDs).
+* Metrics (transaction rate, failures, latency).
+* Tracing for cross-cutting transactions (trace id passed to downstream services).
+
+## Reliability & Recovery
+
+* Graceful retry with backoff for transient failures.
+* Transactional retries for optimistic locking with limited attempts.
+* Back-pressure and rate limiting per customer.
+
+---
+
+# 9. Development Phases, Milestones & Deliverables
+
+Assume 2-week sprints. Estimated 6–8 weeks total for an intermediate-level implementation with good coverage.
+
+## Sprint 0 — Project Setup & Scaffolding (0.5 week)
+
+**Goals**
+
+* Initialize Spring Boot project (Web, Data JPA, Validation, Security, Actuator).
+* Configure Maven/Gradle, Java 17+, Lombok optional.
+* Add DB (Postgres) and Flyway migrations.
+* Set up logging, config profiles, and simple CI (build + unit tests).
+
+**Deliverables**
+
+* Repo with scaffolded project, basic README, Flyway baseline migration.
+* Docker Compose for Postgres.
+
+---
+
+## Sprint 1 — Core Domain & Basic CRUD (1 week)
+
+**Goals**
+
+* Implement `Account` and `Transaction` entities and repositories.
+* Implement basic APIs for account creation and viewing.
+* Implement transaction history endpoint.
+
+**Deliverables**
+
+* Working CRUD for accounts and transaction list retrieval.
+* Unit tests for repositories and basic services.
+
+---
+
+## Sprint 2 — Synchronous Transfers & Atomicity (1 week)
+
+**Goals**
+
+* Implement internal transfer API (`POST /transfers`) with atomic debit/credit.
+* Enforce validation: sufficient funds, currency matching.
+* Implement idempotency key handling in transfer service.
+* Implement optimistic locking (`@Version`) and retry logic.
+
+**Deliverables**
+
+* Transfer API with unit tests and integration test simulating transfer.
+* Documentation of idempotency behavior.
+
+---
+
+## Sprint 3 — Deposits, Withdrawals, Limits & Error Handling (1 week)
+
+**Goals**
+
+* Implement deposit and withdrawal endpoints with validation and limits.
+* Implement global exception handling and standardized error responses.
+* Implement audit logs for financial operations.
+
+**Deliverables**
+
+* Deposit/withdraw APIs with validation.
+* Consistent error handling and audit entries for each transaction.
+
+---
+
+## Sprint 4 — Scheduled Transfers & Background Worker (1 week)
+
+**Goals**
+
+* Implement scheduled job entity and API to create scheduled transfers.
+* Implement a scheduler worker that picks due jobs and executes transfers reliably (job locking).
+* Ensure idempotency & single execution guarantee.
+
+**Deliverables**
+
+* Scheduler component (Spring `@Scheduled` or external job worker) plus tests covering single execution and retries.
+
+---
+
+## Sprint 5 — Reversals, Admin Actions & Reconciliation (1 week)
+
+**Goals**
+
+* Implement reversal API (admin) creating compensating transactions and updating states.
+* Implement manual adjustment endpoint for tellers (with audit).
+* Implement a reconciliation job that checks ledger vs transaction sums and produces a report.
+
+**Deliverables**
+
+* Admin functionality, reconciliation report endpoint or job.
+
+---
+
+## Sprint 6 — Security, Observability & Testing (1 week)
+
+**Goals**
+
+* Integrate OAuth2/JWT (or mock identity) for auth; enforce RBAC on endpoints.
+* Add metrics (Micrometer), logging improvements (correlation id), and basic traces.
+* Add integration tests using Testcontainers Postgres that cover concurrency scenarios.
+* Add API docs (OpenAPI).
+
+**Deliverables**
+
+* Secured API, metrics endpoints, test suite with concurrency tests, OpenAPI spec.
+
+---
+
+## Optional Sprint 7 — Extras (1 week)
+
+**Goals**
+
+* Implement statement generation (CSV/PDF).
+* Add rate limiting per account.
+* Add background job to apply fees/interest.
+* Prepare Dockerfile and Docker Compose for full local stack.
+
+**Deliverables**
+
+* Statement endpoint, rate limiting, full local compose, final project README.
+
+---
+
+# 10. Testing Strategy
+
+* **Unit Tests:** JUnit 5 + Mockito for services and domain logic.
+* **Integration Tests:** SpringBootTest + Testcontainers (Postgres). Validate DB transactions and optimistic/pessimistic locking behavior.
+* **Concurrency Tests:** Multi-threaded test harness that fires concurrent withdrawals/transfers and asserts invariants (no negative balance beyond overdraft).
+* **Contract Tests:** If you integrate with a mock identity service or notification service, use contract tests for interactions.
+* **Manual E2E:** Use Postman collection or curl scripts to exercise major flows (account creation → deposit → transfer → statement → reversal).
+
+---
+
+# 11. Recommended Tools & Libraries
+
+* Java 17+, Spring Boot 3.x
+* Spring Data JPA (Hibernate)
+* Postgres (Testcontainers for CI)
+* Flyway for migrations
+* Spring Security (OAuth2 / JWT)
+* Micrometer + Prometheus (metrics)
+* SLF4J + Logback for structured logs
+* Jackson for JSON, MapStruct for DTO mapping
+* JUnit 5 + Mockito
+* Maven or Gradle
+* Docker and Docker Compose
+
+---
+
+# 12. Deliverables Checklist (by project end)
+
+* Source code repository with branches and commits.
+* README with run instructions for dev and prod profiles.
+* Docker Compose for local environment (app + Postgres).
+* Flyway migrations and sample seed data.
+* Unit, integration and concurrency tests.
+* OpenAPI spec / Postman collection.
+* Reconciliation report example and sample logs demonstrating idempotency and transaction flows.
+* Short design doc describing key decisions (locking strategy, idempotency, error handling).
+
+---
+
+# Final notes — practical tips & pitfalls to avoid
+
+* **Never** use floating point for money. Use long cents or `BigDecimal` with fixed scale.
+* Keep business logic in service layer; controllers should only validate and translate DTOs.
+* Choose a locking strategy early (pessimistic for simplicity and correctness; optimistic for performance with retry).
+* Implement idempotency from the start for money-moving endpoints.
+* Log correlation IDs to trace requests across services and background workers.
+* Simulate high concurrency in tests — many concurrency bugs only appear under load.
+* Keep admin & adjustment operations explicit and auditable.
+
+---
+
+If you’d like, I can now:
+
+* Generate a **starter Spring Boot project skeleton** with entities, repositories, and the transfer endpoint implemented.
+* Produce **example SQL migrations** (Flyway scripts) for the schema above.
+* Provide a **concurrent test harness** that simulates N concurrent transfers/withdrawals against Postgres (Testcontainers).
+  Tell me which of those to produce and I will generate it immediately.

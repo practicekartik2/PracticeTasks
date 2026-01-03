@@ -1,0 +1,165 @@
+# Project B — Inventory / E-commerce Order Service (Intermediate)
+
+Functional Purpose:
+
+A backend service for managing products, inventory, and customer orders.
+The system allows:
+
+Maintaining product catalog and available stock.
+
+Accepting customer orders.
+
+Validating whether items are in stock before confirming the order.
+
+Reserving stock safely so multiple customers do not oversell inventory.
+
+Processing payments (simulated) and confirming orders.
+
+Sending order confirmation or failure notifications.
+
+Real-world analogy
+
+The core order-handling logic behind Amazon, Flipkart, or any online store.
+
+## Goal
+
+Implement an order processing service that demonstrates transaction management, concurrency control for stock updates, asynchronous tasks, resilience (retry strategies) and advanced JPA usage.
+
+## Tech stack
+
+Java 17+, Spring Boot, Spring Data JPA, Postgres, Flyway, Spring Security (JWT), Spring AMQP / Kafka (optional), Spring Cache + Redis (optional), Resilience4j (retry/circuit-breaker), Testcontainers for integration tests.
+
+1. Business Rules
+
+A product must always have a valid price and stock quantity.
+
+Customers can place orders only if stock is available.
+
+When an order is placed:
+
+Stock must be reserved immediately
+
+Two orders cannot reserve the same item simultaneously
+
+If payment fails, the order is cancelled and stock is restored.
+
+Admins can update stock and product details at any time.
+
+Order status follows a controlled lifecycle (CREATED → CONFIRMED → COMPLETED).
+
+2. Core User Roles & Interactions
+Role: Customer
+
+Browses products
+
+Places an order
+
+Receives order confirmation or error
+
+Tracks order status
+
+Role: Admin
+
+Adds/updates products
+
+Adjusts inventory
+
+Manages orders
+
+Interaction flow
+
+Customer views product list
+
+Adds items to cart
+
+Places order
+
+Backend checks stock
+
+Order is confirmed or rejected
+
+Payment is processed
+
+Inventory updated
+
+3. Real-world architecture fit
+
+This project represents:
+
+The Order Service (one of the most critical microservices in e-commerce)
+
+It interacts with:
+
+Catalog Service (product info)
+
+Payment Gateway Service
+
+Inventory Service
+
+Notification/Email Service
+
+User Account Service
+
+This project teaches how real-world e-commerce systems ensure inventory accuracy and order consistency under load.
+
+
+## Domain model (core entities)
+
+* **Product**: `id, sku, name, price, description, version` (version for optimistic locking)
+* **Inventory** (or `stock` column on Product): `productId, quantity`
+* **Order**: `id, customerId, status(Enum: CREATED/RESERVED/COMPLETED/CANCELLED), totalAmount, createdAt`
+* **OrderItem**: `id, orderId, productId, quantity, price`
+* **Payment** (stub): `id, orderId, status`, for simulation
+* **Audit/Event**: `id, orderId, eventType, payload, timestamp`
+
+## Example endpoints
+
+* `POST /api/orders` — place order (accepts cart DTO)
+* `GET /api/orders/{id}` — order status
+* `POST /api/products/{id}/adjust-stock` — admin endpoint
+* `GET /api/products` — list products with inventory info
+
+## Implementation phases & milestones
+
+### Phase 1 — Core domain and DB model (1 week)
+
+* Implement Product, Inventory, Order, OrderItem entities and repositories.
+* Use Flyway to create schema and seed data.
+  **Deliverable:** Data model and basic CRUD for products.
+
+### Phase 2 — Synchronous order flow with transactions (1 week)
+
+* Implement order placement in a service marked `@Transactional`.
+* Within the transaction: validate stock, reserve (decrement), create order and items.
+* Use optimistic locking: `@Version` on Product; handle `OptimisticLockException` with retry loop.
+  **Deliverable:** Synchronous order placement with optimistic locking and retries.
+
+### Phase 3 — Async post-processing & resilience (1 week)
+
+* Add async tasks for sending confirmation emails and inventory updates using `@Async` or messaging (Rabbit/Kafka).
+* Integrate Resilience4j for remote calls (mock payment gateway).
+  **Deliverable:** Async notifications and resilient external-call handling.
+
+### Phase 4 — Concurrency testing & performance (1 week)
+
+* Create multi-threaded integration tests to simulate concurrent orders for same SKU.
+* Verify no oversell; measure performance; tune retry/backoff strategy.
+  **Deliverable:** Concurrency test suite and documentation of behavior.
+
+### Phase 5 — Admin features, audit & monitoring (1 week)
+
+* Admin endpoints to adjust stock; audit logs for changes.
+* Add structured logging and correlation IDs to track order lifecycle.
+* Add metrics endpoints (Micrometer).
+  **Deliverable:** Admin functionality, monitoring hooks.
+
+## Concurrency & transaction scenarios to cover
+
+* **Concurrent order placement for same product**: simulate N threads placing orders; ensure `OptimisticLockException` handled by retrying up to safe limit; if still failing, return an appropriate `409 Conflict`/`OutOfStock`.
+* **Compensating transactions**: if payment fails after stock decrement, rollback transaction or implement compensation (restock) in event-driven architecture.
+
+## Testing strategy
+
+* Unit tests for business logic (mock repositories).
+* Integration tests using Testcontainers Postgres to validate optimistic locking under real DB constraints.
+* Stress tests: quick scripts (JMeter or custom multi-threaded runner) to simulate bursts.

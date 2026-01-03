@@ -1,0 +1,824 @@
+# Employee Management REST API — Project Specification (beginner-friendly, structured)
+
+Below is a clear, structured plan and specification for a beginner-friendly **Employee Management REST API** built with Spring Boot. It is organized so you can learn and implement features incrementally (Agile-style). No code is included — this is a requirements + business rules + roles + phased implementation roadmap you can follow to develop the project and progressively add advanced concepts.
+
+---
+
+# 1 — Project Summary (single sentence)
+
+A RESTful Employee Management API that supports CRUD for employees, secure login (JWT), tracing/logging (AOP & interceptors), request-rate limiting (filters), database persistence with JPA and Flyway migrations, optimized performance (caching, async, scheduled jobs), and best-practice transaction and repository patterns.
+
+---
+
+# 2 — High-level Requirements
+
+* Provide REST endpoints to create, read, update, delete employee records.
+* Validate inputs and return consistent error responses via a global exception handler.
+* Add cross-cutting concerns: AOP-based logging, interceptor-based request timing, and a filter-based rate limiter.
+* Persist data using Spring Data JPA; implement repository APIs and custom JPQL queries.
+* Manage DB schema with Flyway migration scripts.
+* Implement a custom authentication flow (username/password), generate/validate JWT tokens, and secure endpoints with method-level security.
+* Add caching for frequently read endpoints.
+* Support background processing with `@Async` and recurring tasks with `@Scheduled`.
+* Structure code using controller–service–repository layers with transaction boundaries on business operations.
+* Make the project modular so you can add features one after another.
+
+---
+
+# 3 — Core User Roles & Interactions
+
+1. **Admin**
+
+   * Full access to employee endpoints (create/update/delete/read).
+   * Manage system tasks (trigger scheduled jobs manually, view audit logs).
+   * Can manage user roles.
+
+2. **HR (Human Resources)**
+
+   * Create and modify employee personal and job data.
+   * View employee lists and run reports (paginated queries).
+   * Cannot change system-level settings.
+
+3. **Employee (self-service)**
+
+   * View and update their own profile (limited fields).
+   * Request leaves, view payslips (if implemented later).
+
+4. **Anonymous / Unauthenticated**
+
+   * Can access non-protected endpoints (e.g., health, login).
+   * Cannot access employee data.
+
+**Typical interactions**
+
+* HR logs in → receives JWT → calls `/employees` POST to create employee.
+* Employee logs in → calls `/employees/{id}` GET to view own profile (method-level security ensures id match).
+* Admin triggers a data-migration or views audit endpoints (protected).
+
+---
+
+# 4 — Business Rules (domain rules)
+
+* Employee email must be unique.
+* Employee status: `ACTIVE`, `INACTIVE`, `TERMINATED`. Only `ACTIVE` employees appear in default lists.
+* HR can update job/department fields; only Admin can change employment `status` to `TERMINATED`.
+* Delete should be logical by default (soft delete) — set `deleted = true` and `deletedAt` timestamp; hard-delete only via Admin-only endpoint.
+* Salary fields require numeric validations and not exposed via public endpoints unless user has `HR` or `ADMIN` role.
+* Audit every create/update/delete operation (who, when, what fields changed).
+* Input validations: required fields, length limits, proper date formats. Invalid inputs return structured error with HTTP 400.
+* Transactions: multi-step operations that touch multiple tables (e.g., create employee + create user account) must be atomic.
+
+---
+
+# 5 — Data Model (conceptual)
+
+Primary entity: **Employee**
+
+* id (UUID or long)
+* firstName, lastName
+* email (unique)
+* department
+* position
+* hireDate
+* salary
+* status (ENUM: ACTIVE/INACTIVE/TERMINATED)
+* createdAt, updatedAt, deleted (boolean), deletedAt
+* createdBy, updatedBy
+
+Supporting entities:
+
+* **User** (for auth): username, passwordHash, roles
+* **Role**: ROLE_ADMIN, ROLE_HR, ROLE_EMPLOYEE
+* **AuditLog**: entityName, entityId, action, changedBy, changedAt, changeDetails
+
+---
+
+# 6 — API Surface (examples — endpoints should be implemented incrementally)
+
+* `POST /api/auth/login` — login, returns JWT.
+* `POST /api/employees` — create employee. (HR/Admin)
+* `GET  /api/employees` — list employees (pagination, sorting, filtering). (Authenticated)
+* `GET  /api/employees/{id}` — get employee by id. (Auth & role rules)
+* `PUT  /api/employees/{id}` — update employee. (HR/Admin or owner)
+* `DELETE /api/employees/{id}` — soft-delete employee. (Admin)
+* `POST /api/employees/{id}/restore` — restore soft-deleted employee (Admin).
+* `GET  /api/health` — public health check
+* `GET  /api/admin/audit` — view audit logs (Admin)
+
+For each endpoint define:
+
+* Input DTOs and validations (non-null, email format).
+* Output DTOs (avoid exposing internal fields like passwordHash).
+* HTTP status codes and error shapes.
+
+---
+
+# 7 — Non-functional requirements
+
+* Return JSON with consistent envelope for errors (timestamp, status, message, details).
+* Log request/response at INFO level without leaking sensitive data (no passwords).
+* Apply role-based authorization and method-level checks.
+* Use pagination for list endpoints.
+* Support caching headers (Etag/Cache-Control) where appropriate.
+* Unit and integration tests for each major layer.
+
+---
+
+# 8 — Cross-cutting Concerns (how they map to features)
+
+* **Custom Exception Handler**: `@ControllerAdvice` with handlers for `MethodArgumentNotValidException`, `EntityNotFoundException`, `AccessDeniedException`, and a generic fallback. Return structured JSON errors and proper HTTP status codes.
+* **AOP Logging**: Use an aspect to log entry/exit of service methods or controllers — log method name, args (mask sensitive), execution time. Keep aspects targeted to avoid noise.
+* **Interceptors**: `HandlerInterceptor` (preHandle/postHandle) to measure request processing time and attach it to response header (e.g., `X-Request-Duration-ms`).
+* **Filters for Rate-limiting**: Implement a servlet filter (or `OncePerRequestFilter`) performing rate-limiter logic per IP or per API key (token bucket or fixed window). Return `429 TOO MANY REQUESTS` on limit exceed.
+* **Flyway**: Maintain versioned migration scripts (V1__create_tables.sql, V2__seed_roles.sql, etc.). Keep migrations idempotent for dev environments.
+* **Transactions**: Use `@Transactional` at service layer on business methods that modify state across repositories.
+* **Caching**: Use `@Cacheable` on read-heavy endpoints (e.g., `GET /employees/{id}`) and `@CacheEvict` on updates/deletes.
+* **Async**: Use `@Async` for background jobs (e.g., sending welcome emails) with proper executor config and exception handling.
+* **Scheduled Jobs**: Use `@Scheduled` for recurring tasks (e.g., nightly report generation or cleaning up soft-deleted records older than X days).
+* **Security**: Implement custom authentication endpoint that validates credentials, returns JWT; JWT filter validates token per request; method-level security via `@PreAuthorize` for role checks.
+
+---
+
+# 9 — Repository / JPQL / Transaction Patterns
+
+* Use **Spring Data JPA** repositories for CRUD and paging (`PagingAndSortingRepository` or `JpaRepository`).
+* Add custom repository methods when needed, e.g.:
+
+  * `Page<Employee> findByStatus(EmployeeStatus status, Pageable pageable)`
+  * Custom JPQL: `@Query("SELECT e FROM Employee e WHERE LOWER(e.lastName) LIKE LOWER(CONCAT('%', :name, '%'))") List<Employee> searchByName(@Param("name") String name);`
+  * Aggregation JPQL: `@Query("SELECT e.department, COUNT(e) FROM Employee e GROUP BY e.department") List<Object[]> countByDepartment();`
+* Transaction boundaries:
+
+  * Annotate service methods that perform multiple DB writes with `@Transactional`.
+  * Prefer `REQUIRED` propagation for normal services; explicit read-only transactions for read operations where appropriate.
+  * Handle optimistic concurrency (version field) if concurrent updates are expected.
+
+---
+
+# 10 — DB Migration Scripts (Flyway) — what to include
+
+* `V1__create_tables.sql`: create `users`, `roles`, `employees`, `audit_logs`, indexes, constraints (unique on email).
+* `V2__seed_roles.sql`: insert standard roles (ROLE_ADMIN, ROLE_HR, ROLE_EMPLOYEE).
+* `V3__add_columns.sql`: example of adding a new column later (shows how features are added incrementally).
+* Always include idempotent checks where needed for dev scripts; use production-safe scripts for migrations.
+
+---
+
+# 11 — Security & Auth Flow (conceptual)
+
+1. **Login flow**:
+
+   * Client `POST /api/auth/login { username, password }`.
+   * Server validates credentials (compare hashed password).
+   * Server returns a signed JWT with claims: `sub` (username), `roles`, `exp`.
+   * JWT secret stored in secure config or environment variable.
+
+2. **Request flow**:
+
+   * Client sends `Authorization: Bearer <token>` header.
+   * A JWT validation filter extracts and validates token, sets `SecurityContext`.
+   * Controllers/services use `@PreAuthorize("hasRole('ROLE_HR')")` or expressions like `@PreAuthorize("#id == authentication.principal.id or hasRole('ROLE_ADMIN')")`.
+
+3. **Token handling**:
+
+   * Short-lived access tokens, optional refresh token mechanism (if added later).
+   * Revocation strategy: either track revoked JWTs in cache/store or keep token lifetime short.
+
+4. **Method-level Security**:
+
+   * Enable `@EnableMethodSecurity` (or `@EnableGlobalMethodSecurity` depending on Spring version).
+   * Use `@PreAuthorize`, `@PostAuthorize`, and secure service layer methods.
+
+---
+
+# 12 — Caching Strategy
+
+* Cache targets:
+
+  * `GET /api/employees/{id}` — `@Cacheable(cacheNames = "employees", key = "#id")`
+  * `GET /api/employees` list — consider caching heavy aggregate queries with short TTL.
+* Cache invalidation:
+
+  * `@CacheEvict` on `update`, `delete`, or `create` to keep cache consistent.
+* Backing store:
+
+  * Start with simple in-memory cache (ConcurrentMapCacheManager) for learning. Later replace with Redis for distributed caching.
+* Staleness strategy:
+
+  * Use reasonable TTLs for cached entries; clear caches when schema changes.
+
+---
+
+# 13 — Async & Scheduled Jobs
+
+* **@Async** use-cases:
+
+  * Send notification emails after user creation.
+  * Heavy report generation triggered asynchronously.
+* Configure `TaskExecutor` bean for thread pool tuning.
+* **@Scheduled** use-cases:
+
+  * Nightly cleanup of soft-deleted records older than 30 days.
+  * Recompute cached aggregates daily.
+* Ensure background tasks handle errors and retries as needed.
+
+---
+
+# 14 — Rate Limiter Design (Filter)
+
+* Implement a servlet filter that inspects incoming requests and applies limits:
+
+  * Per-IP or per-user token-bucket or fixed-window counters.
+  * Store counters in an in-memory map for dev; use Redis for distributed enforcement later.
+  * Return `429 Too Many Requests` and `Retry-After` header when rate limit exceeded.
+* Additional care:
+
+  * Whitelist internal endpoints (health, metrics) from rate-limits.
+  * Expose rate-limit headers (X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset).
+
+---
+
+# 15 — Observability & Logging
+
+* Use AOP for structured logging of service methods.
+* Log exception stack traces at ERROR level in the global exception handler.
+* Add correlation/request id: generate in filter/interceptor and add to MDC (Mapped Diagnostic Context) so logs can be correlated.
+* Expose basic metrics endpoints for monitoring (Spring Boot Actuator).
+
+---
+
+# 16 — Testing Strategy
+
+* **Unit tests**:
+
+  * Service logic isolated with mocks for repositories (Mockito).
+* **Integration tests**:
+
+  * Spring Boot test slice with in-memory DB (H2) + Flyway applied.
+  * Use `MockMvc` for controller tests and security configurations.
+* **End-to-end tests**:
+
+  * Optionally run against a dockerized Postgres + real Flyway migrations.
+
+---
+
+# 17 — CI / Local Dev Tooling (suggestions)
+
+* Build: Maven or Gradle (choose one).
+* Local DB: start with H2 for dev; use Postgres in staging/production.
+* Environment config: use Spring Profiles (dev/test/prod).
+* Optional: Dockerfile and docker-compose (app + Postgres + Redis) for full stack integration.
+
+---
+
+# 18 — Implementation Phases (Agile-style, feature-by-feature)
+
+Below is a recommended incremental sequence. Each phase lists learning goals, tasks, and deliverables. Use short sprints and add features one after another.
+
+### Phase 1 — Project skeleton & basics (Core CRUD)
+
+* Goals: Learn Spring Boot basics, controllers, DTOs, validations.
+* Tasks:
+
+  * Create project skeleton, controllers, DTOs.
+  * Implement `GET/POST/PUT/DELETE` for Employee using in-memory storage or H2.
+  * Add input validation annotations and error responses.
+* Deliverable: Working CRUD API with validation and tests.
+
+### Phase 2 — Persistence with JPA and Repository APIs
+
+* Goals: Understand JPA, entities, Spring Data repositories, paging.
+* Tasks:
+
+  * Add JPA entities and Spring Data `JpaRepository`.
+  * Migrate in-memory storage to DB (H2 or Postgres).
+  * Add pagination & sorting, basic repository methods.
+* Deliverable: Persistent CRUD backed by JPA with integration tests.
+
+### Phase 3 — Global exception handling & transactions
+
+* Goals: Centralized error handling, transactional boundaries.
+* Tasks:
+
+  * Add `@ControllerAdvice` for consistent error responses.
+  * Annotate service layer methods with `@Transactional` where required.
+  * Add optimistic locking if needed.
+* Deliverable: Robust error responses and atomic operations.
+
+### Phase 4 — Logging (AOP) & Interceptors
+
+* Goals: Implement cross-cutting logging and measure request time.
+* Tasks:
+
+  * Add an AOP aspect for method entry/exit logging and exception logging.
+  * Add `HandlerInterceptor` to measure request processing time and add header.
+  * Add MDC correlation id in a filter.
+* Deliverable: Structured logs with request timing.
+
+### Phase 5 — Filters & Rate Limiter
+
+* Goals: Understand the servlet filter lifecycle and simple rate limiting.
+* Tasks:
+
+  * Implement a filter to enforce per-IP rate limits (in-memory).
+  * Return `429` on exceeding limit, expose headers.
+* Deliverable: Basic rate-limiting protection.
+
+### Phase 6 — Flyway DB migrations & seed data
+
+* Goals: Learn migrations and schema evolution.
+* Tasks:
+
+  * Add Flyway and create initial migration scripts (tables + seed roles).
+  * Configure Flyway to run on startup.
+* Deliverable: Versioned DB schema managed by Flyway.
+
+### Phase 7 — Custom Auth & JWT
+
+* Goals: Implement custom login and JWT generation/validation.
+* Tasks:
+
+  * Create `User` entity, authentication endpoint.
+  * Implement JWT generation, JWT filter, and security config.
+  * Protect endpoints; allow login and token-based access.
+* Deliverable: Secure endpoints with JWT-based auth.
+
+### Phase 8 — Method-level Security & Role enforcement
+
+* Goals: Fine-grained access control.
+* Tasks:
+
+  * Enable method-level security (`@PreAuthorize`).
+  * Secure service/controller methods per role.
+* Deliverable: Role-based access control working.
+
+### Phase 9 — Advanced repository features & JPQL
+
+* Goals: Custom queries and aggregates.
+* Tasks:
+
+  * Add JPQL custom queries, named queries, and repository custom implementations if needed.
+  * Implement report endpoints (counts per department).
+* Deliverable: Repository-level advanced queries.
+
+### Phase 10 — Caching & Performance
+
+* Goals: Improve read performance, learn cache invalidation.
+* Tasks:
+
+  * Add caching to read endpoints (`@Cacheable`, `@CacheEvict`).
+  * Replace in-memory cache with Redis (optional).
+* Deliverable: Cached API responses with invalidation.
+
+### Phase 11 — Async tasks & Scheduled jobs
+
+* Goals: Learn background processing and scheduling.
+* Tasks:
+
+  * Add `@Async` for non-blocking background tasks (configure executor).
+  * Add `@Scheduled` for daily cleanup or report jobs.
+* Deliverable: Background/recurring tasks working.
+
+### Phase 12 — Final polish & observability
+
+* Goals: Prepare for production-like behavior.
+* Tasks:
+
+  * Add actuator endpoints, metrics, and health checks.
+  * Add comprehensive tests and CI pipeline.
+  * Harden security (CSP, CORS, rate limits tuned).
+* Deliverable: Production-ready app baseline.
+
+---
+
+# 19 — Acceptance Criteria (example)
+
+* All endpoints must respond with correct HTTP codes and JSON.
+* Validation errors return HTTP 400 with field-level messages.
+* Unauthorized access returns HTTP 401, forbidden returns 403.
+* JWT-protected endpoint denies requests without valid token.
+* Flyway migrations run successfully on startup and create required tables.
+* Cache returns updated values after evict/update operations.
+* Rate-limiter responds with 429 when exceeded.
+
+---
+
+# 20 — Suggested Learning Path (what to learn before each phase)
+
+* Before Phase 1: Basics of Java, Maven/Gradle, Spring Boot starter projects.
+* Before Phase 2: JPA entities and basic SQL.
+* Before Phase 4: Intro to AOP concepts and SLF4J/MDC logging.
+* Before Phase 7: Basics of authentication, JWT structure, and password hashing.
+* Before Phase 10: Cache concepts and Redis basics.
+* Before Phase 11: Threading basics and Spring’s `@Async`.
+
+---
+
+# 21 — Deliverables for each phase (what to commit)
+
+* Minimal runnable application with README and run instructions.
+* Postman collection or curl examples for API endpoints.
+* Unit and integration tests covering happy and failure paths.
+* Flyway scripts for DB schema changes.
+* Basic logging configuration and an example log output file/sample.
+
+---
+
+# 22 — Extra tips for a beginner
+
+* Keep the code modular: controllers call services, services call repositories; don’t access repositories directly from controllers.
+* Keep DTOs separate from Entities — never expose persistence entities directly in responses.
+* Write tests for each new feature before or right after implementation.
+* Start with H2 to iterate quickly, then test migrations against Postgres locally (docker-compose).
+* Use feature branches and small commits so you can practice Agile increments.
+* Keep secrets (JWT signing key, DB passwords) out of source control — use environment variables or Spring Cloud Config when ready.
+* Document security decisions and where to add improvements (refresh tokens, OAuth integration).
+
+------------------------------------------------------------------------------------------------------------------------------------
+
+# Phase-by-phase checklist (sprint-style)
+
+Below is a concise, developer-friendly checklist organized by phase/sprint. Each row is a single sprint: learning goal, discrete tasks, expected deliverables, and clear acceptance criteria. Use this as a sprint backlog you can check off incrementally.
+
+| Phase / Sprint                                         |                                   Sprint Goal (learning) | Tasks (doable checklist)                                                                                                                                                                                                                                                                         | Deliverables (commit)                                                                                                              | Acceptance Criteria                                                                                                                    |
+| ------------------------------------------------------ | -------------------------------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Phase 1 — Project skeleton & basics**                | Spring Boot app structure, controllers, DTOs, validation | - Initialize project (Maven/Gradle)<br>- Create packages (controller/service/repository/dto/entity)<br>- Implement Employee DTOs and Controller endpoints: `GET/POST/PUT/DELETE` (in-memory or H2)<br>- Add validation annotations on DTOs<br>- Add simple unit tests for controller/service     | - Project skeleton on VCS with README<br>- Basic CRUD endpoints implemented<br>- Unit tests for core logic                         | - CRUD endpoints run locally<br>- Validation errors return HTTP 400 with messages<br>- Tests pass locally                              |
+| **Phase 2 — Persistence with JPA & repositories**      |           JPA entities, Spring Data repositories, paging | - Create `Employee` entity and `JpaRepository`<br>- Replace in-memory storage with H2/embedded DB<br>- Implement paging/sorting on list endpoint<br>- Add repository unit/integration tests                                                                                                      | - JPA entities & repository code<br>- Migration to H2 in `application-dev` profile<br>- Integration tests using H2                 | - CRUD persists to DB<br>- Pagination works and returns `Page` metadata<br>- Integration tests pass                                    |
+| **Phase 3 — Global exception handling & transactions** |             Centralized errors, transactional boundaries | - Add `@ControllerAdvice` with handlers for validation, not found, generic errors<br>- Create service layer and annotate multi-step methods with `@Transactional`<br>- Add tests for transactional rollback behavior                                                                             | - `ControllerAdvice` implemented<br>- Service methods marked `@Transactional` where needed<br>- Test showing rollback on exception | - Structured error JSON for all errors<br>- Transactions rollback on failure (tested)                                                  |
+| **Phase 4 — Logging (AOP) & Interceptor for timing**   |           AOP basics, request timing, MDC correlation id | - Add filter to generate correlation/request-id and populate MDC<br>- Implement AOP aspect for logging entry/exit and execution time (mask sensitive args)<br>- Add `HandlerInterceptor` to measure request time and set `X-Request-Duration-ms` header<br>- Add sample log outputs in README    | - AOP aspect and interceptor implemented<br>- Example logs demonstrating request-id and timings                                    | - Logs include correlation id and method timings<br>- `X-Request-Duration-ms` header present in responses                              |
+| **Phase 5 — Filters & Basic rate-limiter**             |        Servlet filter lifecycle and simple rate-limiting | - Implement a `OncePerRequestFilter` rate limiter (per-IP fixed window)<br>- Add headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `Retry-After` on exceed<br>- Add unit tests and manual curl tests                                                                                        | - Rate-limiter filter in codebase<br>- Tests demonstrating 429 on exceed                                                           | - Requests beyond limit return 429 with appropriate headers<br>- Health/login endpoints can be whitelisted                             |
+| **Phase 6 — Flyway DB migrations & seed data**         |                          Database migrations and seeding | - Add Flyway dependency and config<br>- Create `V1__create_tables.sql`, `V2__seed_roles.sql`<br>- Run migrations on startup in dev profile<br>- Add docs: how to run migrations locally                                                                                                          | - Flyway scripts committed<br>- App starts and runs migrations automatically                                                       | - Database schema created by Flyway on startup<br>- Roles seeded in DB                                                                 |
+| **Phase 7 — Custom auth & JWT**                        |           Authentication basics, JWT creation/validation | - Create `User` entity and `UserRepository`<br>- Implement `POST /api/auth/login` validating password hash<br>- Implement JWT provider (generate/validate), sign with env secret<br>- Add filter to parse JWT and populate `SecurityContext`<br>- Add unit tests for token generation/validation | - Auth endpoint and JWT filter implemented<br>- README updated with login flow                                                     | - Successful login returns JWT<br>- Protected endpoint rejects requests without valid JWT (401)                                        |
+| **Phase 8 — Method-level security & role enforcement** |                               Fine-grained authorization | - Enable method-level security (`@EnableMethodSecurity`)<br>- Annotate controllers/services with `@PreAuthorize` for roles and ownership checks<br>- Add tests for role-based access                                                                                                             | - Security rules applied across endpoints<br>- Tests for Admin/HR/Employee behaviors                                               | - Access control enforced (403 on insufficient privilege)<br>- Owner-only access enforced where applicable                             |
+| **Phase 9 — Advanced repository & JPQL**               |                                Custom queries, reporting | - Add JPQL queries and repository methods (search by name, counts by department)<br>- Add paging & filters for search endpoints<br>- Add tests for custom queries                                                                                                                                | - JPQL queries implemented and tested<br>- Reporting endpoints (e.g., `/reports/departments/count`)                                | - Custom queries return expected results and are covered by tests                                                                      |
+| **Phase 10 — Caching & performance**                   |                               Cache basics, invalidation | - Add `@EnableCaching` and simple in-memory cache manager<br>- Apply `@Cacheable` to `GET /employees/{id}` and `@CacheEvict` on updates/deletes<br>- Add tests demonstrating cache hit/miss and eviction<br>- Optional: docs for switching to Redis                                              | - Cache configuration and annotations committed<br>- Tests for caching behavior                                                    | - Cached reads hit cache after first call<br>- Updates properly evict/refresh cache                                                    |
+| **Phase 11 — Async tasks & Scheduled jobs**            |                          Background tasks and scheduling | - Configure `@EnableAsync` and `TaskExecutor` bean<br>- Implement `@Async` method (e.g., send welcome email simulation)<br>- Implement `@Scheduled` cleanup job for soft-deletes older than X days<br>- Add tests or logs demonstrating async and scheduled execution                            | - Async executor and sample async task<br>- Scheduled cleanup job implemented                                                      | - Async task runs without blocking caller<br>- Scheduled job executes on configured cron/interval                                      |
+| **Phase 12 — Observability, tests & release polish**   |                          Actuator, metrics, CI readiness | - Add Spring Boot Actuator and expose health/metrics endpoints (secure sensitive ones)<br>- Add integration tests using Dockerized Postgres and Flyway migrations (optional)<br>- Add basic CI pipeline (run tests, build jar)<br>- Create Postman collection and final README                   | - Actuator enabled, CI config, Postman collection, full README                                                                     | - All tests pass in CI<br>- Actuator health is `UP` in prod profile with correct checks<br>- README has run instructions and endpoints |
+
+## How to use this checklist
+
+1. Treat each phase as one sprint (1–2 weeks depending on your time).
+2. Open one issue per task and mark sub-tasks as done. Keep PRs small (single feature).
+3. Add basic tests for each task—aim for coverage of happy and error paths.
+4. After each sprint: update README, commit migration scripts, and tag a release (v0.1, v0.2, ...).
+
+## Quick tips (project hygiene)
+
+* Use `application-{profile}.yml` (dev/test/prod) and never store secrets in VCS.
+* Keep DTOs separate from entities; map with a mapper (manual or MapStruct later).
+* Log correlation id in all logs (MDC) to trace requests.
+* Keep Flyway scripts incremental and small.
+* Start with in-memory caches/DB for speed; upgrade to Redis/Postgres in integration stage.
+
+If you want, I can now:
+
+* Export this checklist as a printable Markdown or CSV file, or
+* Convert it into a GitHub Issues checklist (one issue per phase with task list). Which would you prefer?
+
+
+
+
+# Project roadmap (phases + detailed checklist) — **Employee Management API**
+
+**Scope:** start from zero and complete a working CRUD app first, then add **Logging** and **Security (Authentication & Authorization)** only. *No code included — this is a precise, actionable plan of what to do and what is required at each phase.*
+
+---
+
+## How to use this roadmap
+
+Treat each phase as a focused sprint. For each phase below I list:
+
+* **Goal** — what you will achieve
+* **Prerequisites** — knowledge/tools/deps to have ready
+* **What to do** — step-by-step actions (no code)
+* **Artifacts / Deliverables** — what to commit or produce
+* **Acceptance criteria** — pass/fail checks to mark the phase done
+
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+
+
+# Phase 0 — Project setup (foundation)
+
+**Goal:** Create a runnable Spring Boot project skeleton and developer workflow.
+
+**Prerequisites**
+
+* Java (11+), Maven or Gradle, Git
+* IDE (IntelliJ/Eclipse), Postman/curl
+* Basic knowledge of Spring Boot and Java
+
+**What to do**
+
+1. Initialize project (Maven/Gradle) with Spring Boot core starters (web, starter-test).
+2. Create package structure: `controller`, `service`, `repository`, `dto`, `entity`, `config`, `exception`.
+3. Add basic application properties for `dev` profile (embedded H2 DB for early development).
+4. Create README with run instructions and branch/PR policy.
+5. Create main branches: `main`, `develop`. Use feature branches per sprint.
+
+**Artifacts**
+
+* Project skeleton in VCS with README and `.gitignore`.
+* `application-dev.yml` or `application.properties` for local dev.
+
+**Acceptance**
+
+* `mvn spring-boot:run` (or gradle) starts the app, returns 200 on `/actuator/health` or a basic `/ping` endpoint if added.
+
+---
+
+# Phase 1 — Core CRUD (Employee) — Minimal viable product
+
+**Goal:** Implement end-to-end CRUD for `Employee` with validations and tests.
+
+**Prerequisites**
+
+* Phase 0 completed
+* Familiarity with DTOs, REST controllers, and unit testing
+
+**What to do**
+
+1. **Design data model** (conceptual): fields for employee (id, firstName, lastName, email, department, position, hireDate, status, salary, createdAt, updatedAt, deleted boolean). Decide identifier type (Long or UUID).
+2. **Create Entities & DTOs** (separate): Entities map to persistence; DTOs for input/output. Define validation constraints (non-null, email format, length).
+3. **Repository layer**: create repository interface for Employee (use Spring Data JPA when migrating to DB later; for now H2 + JPA is fine).
+4. **Service layer**: implement business logic, validations beyond annotations, and soft-delete logic. Keep transactional boundaries (mark mutating methods transactional).
+5. **Controller layer**: expose REST endpoints:
+
+   * `POST /api/employees` — create (returns 201 + Location)
+   * `GET /api/employees` — list (support pagination & filtering)
+   * `GET /api/employees/{id}` — retrieve
+   * `PUT /api/employees/{id}` — update (idempotent; full or partial per design)
+   * `DELETE /api/employees/{id}` — soft-delete
+6. **Validation & Error handling**: implement basic exception classes and a global handler that returns structured JSON errors (timestamp, status, message, details).
+7. **Tests**: write unit tests for service logic and controller tests (MockMvc). Add integration tests using H2 to ensure persistence works.
+8. **Document**: add example curl/Postman requests to README.
+
+**Artifacts**
+
+* Employee entity and DTOs
+* Controller, Service, Repository classes (layer separation enforced)
+* Unit & integration tests
+* README with sample API commands
+
+**Acceptance**
+
+* All CRUD endpoints work locally and pass tests.
+* Validation failures return HTTP 400 with field-level messages.
+* Soft-delete marks record without physically deleting it.
+
+---
+
+# Phase 2 — Stabilize & prepare for cross-cutting features
+
+**Goal:** Ensure the CRUD implementation is clean and ready to extend with logging and security.
+
+**Prerequisites**
+
+* Phase 1 completed
+* Knowledge of dependency injection, SLF4J/Logback basics
+
+**What to do**
+
+1. Ensure controllers call services, services call repositories (no direct repo usage in controllers).
+2. Add a clear DTO mapping strategy (manual mapper or a simple mapping utility). Document mapping rules.
+3. Add basic logging at INFO for startup and at DEBUG for service-level useful events (do not log sensitive data).
+4. Add a simple test account seeding mechanism for dev (optional, used later for auth).
+5. Run static analysis or linter (optional).
+
+**Artifacts**
+
+* Clean architecture enforcement (no repo in controller)
+* README updated with dev seed user information (for later use)
+
+**Acceptance**
+
+* Code review confirms layered design.
+* Test suite passes.
+* No obvious logging of passwords or secrets.
+
+---
+
+# Phase 3 — Request correlation (tracing) & MDC
+
+**Goal:** Add request correlation id so logs can be correlated across layers.
+
+**Prerequisites**
+
+* Phase 2 completed
+* Familiarity with SLF4J/Logback and MDC concept
+
+**What to do**
+
+1. Implement a request-level filter that:
+
+   * Reads `X-Correlation-Id` from incoming request or generates a new UUID if absent.
+   * Puts that id into MDC with a consistent key (e.g., `corrId`).
+   * Adds `X-Correlation-Id` header to the response.
+   * Ensures MDC is cleared after request processing.
+2. Update logging configuration (Logback pattern) to include `corrId` via MDC placeholder.
+3. Add a small automated test verifying the header is present in responses and that logs capture `corrId` (log inspection or mocked logging appenders).
+
+**Artifacts**
+
+* Correlation filter configuration documented in README
+* Logback config snippet that includes MDC key
+
+**Acceptance**
+
+* Every response includes `X-Correlation-Id`.
+* Logs produced during a request include the same `corrId`.
+
+---
+
+# Phase 4 — AOP-based structured logging (service layer)
+
+**Goal:** Log service method entry/exit with method name, masked arguments, and execution time.
+
+**Prerequisites**
+
+* Phase 3 completed
+* Understanding of AOP concepts
+
+**What to do**
+
+1. Define a focused aspect that targets the service package only.
+2. On method entry: log method name and a sanitized summary of arguments (mask or omit sensitive keys like `password`, `token`, `ssn`). Keep argument serialization shallow.
+3. On method exit: log method name, execution duration (ms), and a lightweight result summary (avoid large entity dumps). Log exceptions at ERROR level with correlation id attached.
+4. Keep aspect non-intrusive: it should not change method behavior or swallow exceptions.
+5. Add unit tests or integration tests verifying the aspect produces logs and masks sensitive info.
+
+**Artifacts**
+
+* AOP aspect documented (target packages, masking rules)
+* Example log output sample added to README
+
+**Acceptance**
+
+* Service methods produce entry/exit logs with timing and `corrId`.
+* Sensitive fields are not present in logs.
+
+---
+
+# Phase 5 — Minimal User & Role model (for auth)
+
+**Goal:** Add only the minimal persistence and tooling that authentication requires.
+
+**Prerequisites**
+
+* Phase 4 completed
+* Basic security concepts (password hashing)
+
+**What to do**
+
+1. Define `User` entity with fields: `id`, `username` (unique), `passwordHash`, `active` flag, and relationship to `Role`.
+2. Define `Role` entity with values `ROLE_ADMIN`, `ROLE_HR`, `ROLE_EMPLOYEE`.
+3. Add `UserRepository` and `RoleRepository`.
+4. Add a dev-only seeding routine that inserts the three roles and a single admin user with an initial password (ensure seeding runs only in dev/test profiles). Use a secure password hashing algorithm (e.g., BCrypt) for stored hashes.
+5. Add basic service methods to load a user by username and to verify password hash (used in login later).
+6. Add tests ensuring user repository returns seeded user and that password hashing verifies correctly.
+
+**Artifacts**
+
+* User/Role entities and repositories
+* Dev seeding runner and seed data documented (username/password)
+
+**Acceptance**
+
+* Roles and admin user exist in dev DB after startup.
+* Password hash verification passes in unit tests.
+
+---
+
+# Phase 6 — Authentication (custom login + JWT)
+
+**Goal:** Implement login flow where users provide credentials and receive a signed JWT; add request validation of JWT.
+
+**Prerequisites**
+
+* Phase 5 completed
+* Familiarity with JWT concept and signing (HMAC or RSA)
+
+**What to do**
+
+1. **Design token strategy:** decide token lifetime and signing algorithm; store signing secret in environment variables (not in code). Document required env vars.
+2. **Login controller:** create a login endpoint that accepts username/password, validates against the stored hash, and returns a JSON containing an access token and expiry. Do not return password or sensitive data.
+3. **Token provider:** implement token creation with claims for `sub` (username) and `roles`; set `iat` and `exp`. Implement token validation (signature + expiry).
+4. **Security filter:** implement a request filter that inspects `Authorization: Bearer <token>` header, validates the token, and on success sets an `Authentication` object in the security context containing username and GrantedAuthorities derived from roles. If token invalid, leave security context empty.
+5. **Security configuration:** configure HTTP security so the login endpoint (and any health endpoints) are permitted anonymously; all other endpoints require authentication. Document the config decisions.
+6. **Test:** unit tests for token creation and validation; integration tests using MockMvc for login flow (correct credentials return token; wrong credentials return 401). Also test protected endpoint rejects requests without token.
+
+**Artifacts**
+
+* Login API spec in README (request/response examples)
+* Environment variable list (JWT_SECRET, JWT_EXPIRATION_MS) documented
+
+**Acceptance**
+
+* `POST /api/auth/login` with valid credentials returns a token.
+* Protected endpoints return 401 without a valid token.
+* Token validation unit tests pass.
+
+---
+
+# Phase 7 — Authorization (role-based & method-level)
+
+**Goal:** Enforce role-based access control for endpoints and service operations.
+
+**Prerequisites**
+
+* Phase 6 completed
+* Understanding of method-level security expressions
+
+**What to do**
+
+1. Enable method-level security in the app configuration.
+2. Decide mapping of roles to operations (example):
+
+   * `ROLE_ADMIN` — full access (create/update/delete/read all)
+   * `ROLE_HR` — create/update/read but not delete (or per your business rules)
+   * `ROLE_EMPLOYEE` — read and update own profile only
+3. Annotate service methods or controller endpoints with `@PreAuthorize`-style expressions to enforce role checks and ownership rules. For ownership checks you may require user id in token claims or load user by username and compare.
+4. Ensure the JWT-to-`Authentication` mapping sets authorities correctly so role checks succeed.
+5. Add tests: simulate requests with tokens containing different roles to verify 200 for authorized users and 403 for forbidden ones.
+
+**Artifacts**
+
+* Authorization matrix documented in README (who can do what)
+* Annotated service/controller methods
+
+**Acceptance**
+
+* Role-based access enforced: users without required roles receive 403.
+* Owner-only operations reject others with 403.
+
+---
+
+# Phase 8 — Tests, documentation & release
+
+**Goal:** Validate system behavior and document usage.
+
+**Prerequisites**
+
+* Phases 1–7 completed
+
+**What to do**
+
+1. Add unit tests and integration tests to cover: CRUD happy path, validation errors, login flow, token validation, and role-based authorization. Use MockMvc for controller-level tests.
+2. Update README with: setup steps, required env vars, sample login and protected request flows, seeded dev credentials, and how to run tests. Provide curl examples for login + using token.
+3. Create a Postman collection or equivalent with pre-configured login + example protected endpoints. Include instructions to place token into Authorization header.
+4. Run full test suite and fix issues. Prepare release tag and changelog.
+
+**Artifacts**
+
+* Tests (unit + integration) checked into CI pipeline
+* README and Postman collection in repo
+* Release tag (e.g., `v0.2-security-logging`)
+
+**Acceptance**
+
+* CI green (tests pass).
+* README includes runnable examples for login and protected endpoints.
+* Postman collection successfully runs login + protected requests.
+
+---
+
+# Operational & security checklist (must follow)
+
+* Do **not** commit secrets to VCS. Use env vars or secure vault. Document required env var names.
+* Use BCrypt (or equivalent) for password hashing; do not store plaintext.
+* Keep JWT lifetime reasonable; document rotation/refresh strategy as a later enhancement.
+* Mask or avoid logging sensitive fields (passwords, tokens). Use AOP masking rules.
+* Use HTTPS in any non-development environment.
+* Limit admin seeding to `dev` or `test` profiles only; do not seed admin in production automatically.
+
+---
+
+# Branching & PR guidance
+
+* One feature per branch named `feature/<short-name>` (e.g., `feature/crud`, `feature/logging-aop`, `feature/jwt-auth`).
+* Each PR must include: scope, tests added/changed, instructions to run, and required env vars.
+* Add at least one reviewer for security-related PRs.
+
+---
+
+# Minimal checklist to finish the requested scope
+
+1. Implement CRUD (Phase 1) → run tests.
+2. Add request correlation filter (Phase 3).
+3. Add AOP logging for service layer (Phase 4).
+4. Create User/Role seed + repositories (Phase 5).
+5. Implement login + JWT (Phase 6).
+6. Apply role-based `@PreAuthorize` rules (Phase 7).
+7. Add tests, README, Postman collection (Phase 8).
+8. Tag release.
+
+---
+
+If you want, I can now produce any of the following (no code required unless you ask for code):
+
+* A compact checklist file (Markdown or CSV) ready to paste into your issue tracker.
+* A template README section that documents the login flow, environment variables, and curl examples (text only).
+* A short list of unit/integration test cases you should write for each phase.
+
+Which of these would you like next?

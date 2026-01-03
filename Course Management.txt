@@ -1,0 +1,243 @@
+Got it ✅
+I’ll give you the **complete blueprint / flow** of the project with **entities, layers, endpoints, and security integration** — but without full implementation logic. This will look like an **architectural project outline** that you can directly convert into code.
+
+---
+
+# 🏗 **Course Management System with Spring Security (Blueprint)**
+
+---
+
+## 1️⃣ **Entities**
+
+### `Instructor`
+
+* **Fields**: `id`, `name`, `email`, `department`
+* **Relations**:
+
+  * `@OneToMany(mappedBy = "instructor") private List<Course> courses;`
+* **Validations**: `@NotBlank`, `@Email`
+
+---
+
+### `Course`
+
+* **Fields**: `id`, `title`, `description`, `durationInWeeks`
+* **Relations**:
+
+  * `@ManyToOne @JoinColumn(name="instructor_id") private Instructor instructor;`
+  * `@OneToMany(mappedBy = "course") private List<Student> students;`
+* **Validations**: `@NotBlank`, `@Size`, `@Min`
+
+---
+
+### `Student`
+
+* **Fields**: `id`, `fullName`, `email`, `enrollmentDate`
+* **Relations**:
+
+  * `@ManyToOne @JoinColumn(name="course_id") private Course course;`
+* **Validations**: `@NotBlank`, `@Email`, `@PastOrPresent`
+
+---
+
+### `User`
+
+* **Fields**: `id`, `username`, `password`, `role`
+* **Validations**: `@NotBlank` username, password
+* **Role**: `enum Role { ROLE_ADMIN, ROLE_USER }`
+
+---
+
+---
+
+## 2️⃣ **DTOs**
+
+* `InstructorDTO` (id, name, email, department, list of courseIds)
+* `CourseDTO` (id, title, description, duration, instructorId, studentIds)
+* `StudentDTO` (id, fullName, email, enrollmentDate, courseId)
+
+**Auth DTOs**
+
+* `RegisterRequest` (username, password, role)
+* `LoginRequest` (username, password)
+* `AuthResponse` (token, role, username)
+
+---
+
+---
+
+## 3️⃣ **Repositories**
+
+* `InstructorRepository extends JpaRepository<Instructor, Long>`
+* `CourseRepository extends JpaRepository<Course, Long>`
+* `StudentRepository extends JpaRepository<Student, Long>`
+* `UserRepository extends JpaRepository<User, Long>`
+
+---
+
+---
+
+## 4️⃣ **Services (Interfaces + Impl)**
+
+* **InstructorService**
+
+  * `createInstructor(InstructorDTO dto)`
+  * `getInstructor(Long id)`
+  * `getAllInstructors(Pageable pageable)`
+  * `updateInstructor(Long id, InstructorDTO dto)`
+  * `deleteInstructor(Long id)`
+  * `getCoursesByInstructor(Long id)`
+
+* **CourseService**
+
+  * `createCourse(CourseDTO dto)`
+  * `getCourse(Long id)`
+  * `getAllCourses(Pageable pageable)`
+  * `updateCourse(Long id, CourseDTO dto)`
+  * `deleteCourse(Long id)`
+  * `getStudentsByCourse(Long id)`
+  * `assignCourseToInstructor(Long courseId, Long instructorId)`
+
+* **StudentService**
+
+  * `createStudent(StudentDTO dto)`
+  * `getStudent(Long id)`
+  * `getAllStudents(Pageable pageable)`
+  * `updateStudent(Long id, StudentDTO dto)`
+  * `deleteStudent(Long id)`
+  * `enrollStudentInCourse(Long studentId, Long courseId)`
+
+* **AuthService**
+
+  * `register(RegisterRequest request)`
+  * `login(LoginRequest request)`
+
+---
+
+---
+
+## 5️⃣ **Controllers**
+
+* **InstructorController**
+
+  * `POST /instructors`
+  * `GET /instructors`
+  * `GET /instructors/{id}`
+  * `PUT /instructors/{id}`
+  * `DELETE /instructors/{id}`
+  * `GET /instructors/{id}/courses`
+
+* **CourseController**
+
+  * `POST /courses`
+  * `GET /courses`
+  * `GET /courses/{id}`
+  * `PUT /courses/{id}`
+  * `DELETE /courses/{id}`
+  * `GET /courses/{id}/students`
+  * `PUT /courses/{id}/assign/{instructorId}`
+
+* **StudentController**
+
+  * `POST /students`
+  * `GET /students`
+  * `GET /students/{id}`
+  * `PUT /students/{id}`
+  * `DELETE /students/{id}`
+  * `PUT /students/{id}/enroll/{courseId}`
+
+* **AuthController**
+
+  * `POST /auth/register`
+  * `POST /auth/login`
+
+---
+
+---
+
+## 6️⃣ **Security Layer**
+
+### `SecurityConfig`
+
+* Defines:
+
+  * `BCryptPasswordEncoder`
+  * `SecurityFilterChain` with:
+
+    * `/auth/**` → permit all
+    * `GET /courses/**` → `ROLE_USER` & `ROLE_ADMIN`
+    * `/instructors/**` & `/students/**` → `ROLE_ADMIN`
+    * Other endpoints → authenticated
+
+---
+
+### `JwtAuthenticationFilter`
+
+* Reads `Authorization: Bearer <token>` header
+* Validates token & sets authentication
+
+---
+
+### `JwtService`
+
+* Methods:
+
+  * `generateToken(UserDetails userDetails)`
+  * `extractUsername(String token)`
+  * `isTokenValid(String token, UserDetails userDetails)`
+
+---
+
+### `CustomUserDetailsService`
+
+* Loads user from DB via `UserRepository`
+
+---
+
+---
+
+## 7️⃣ **Global Exception Handling**
+
+* `@ControllerAdvice` class with `@ExceptionHandler` for:
+
+  * `EntityNotFoundException`
+  * `MethodArgumentNotValidException`
+  * `AccessDeniedException`
+  * Custom messages in JSON
+
+---
+
+---
+
+## 8️⃣ **Testing (JUnit + Mockito)**
+
+* **Unit Tests** for services (mock repositories)
+* **Integration Tests** for controllers (mock security, use `@WithMockUser`)
+* **Test Cases**:
+
+  * Register & login returns JWT
+  * Only ADMIN can delete a student
+  * USER can view courses but not delete them
+
+---
+
+---
+
+## 9️⃣ **Project Flow**
+
+1. **User registers / logs in → gets JWT**
+2. **JWT attached in Authorization header**
+3. **Spring Security validates token via filter**
+4. **Authorized request hits Controller → Service → Repository**
+5. **Entities managed with JPA & validated**
+6. **Responses returned via DTOs**
+7. **Errors handled globally**
+
+---
+
+✅ This blueprint is **production-ready in structure**.
+You can now just **fill in the service logic, repositories, and JWT utility code**.
+
+---
+
+Do you want me to also prepare a **project folder structure (with package names)** so you can visualize how all these classes fit together in Spring Boot?
